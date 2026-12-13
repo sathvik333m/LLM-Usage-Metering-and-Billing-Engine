@@ -99,7 +99,6 @@ Stores API usage and LLM token consumption.
 | subscription_id | UUID | Foreign Key → subscriptions.id |
 | usage_type | VARCHAR(30) | NOT NULL |
 | quantity | BIGINT | NOT NULL |
-| idempotency_key | VARCHAR(255) | NULL |
 | model_name | VARCHAR(100) | NULL |
 | input_tokens | BIGINT | DEFAULT 0 |
 | cached_input_tokens | BIGINT | DEFAULT 0 |
@@ -116,7 +115,6 @@ For API calls, `quantity` represents the number of calls consumed.
 
 For AI usage, token-related columns record the token breakdown. This supports cost calculation based on input, cached input, output, and reasoning tokens.
 
-The `idempotency_key` field can associate a usage event with the request that generated it.
 
 ### 3.5 payments
 
@@ -198,14 +196,17 @@ The main relationships are:
 The following database constraints help maintain data integrity:
 
 - Unique constraint on `plans.code`.
-- Unique constraint on `(tenant_id, idempotency_key)` in `usage_events`, where an idempotency key is present.
 - Unique constraint on `(tenant_id, idempotency_key)` in `idempotency_records`.
 - Unique constraint on `webhook_events.provider_event_id` for each provider.
 - Unique constraint on `payments.razorpay_payment_id`.
 - Positive usage quantities.
-- Non-negative payment amounts.
+- Positive payment amounts.
 - Valid subscription billing periods.
 - Non-negative token counts.
+- Non-negative plan limits and prices.
+- Valid subscription status and provider values.
+- Valid usage types (API_CALL and AI_TOKEN).
+- Valid idempotency processing statuses.
 
 The unique constraint on idempotency records prevents multiple records from being created for the same tenant and idempotency key, including during concurrent requests.
 

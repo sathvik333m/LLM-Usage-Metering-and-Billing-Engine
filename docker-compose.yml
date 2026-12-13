@@ -1,0 +1,22 @@
+
+services:
+  postgres:
+    image: postgres:latest
+    container_name: usage_billing_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: usage_billing
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres_dev_password
+    ports:
+      - "5432:5432"
+    volumes:
+        - postgres_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d usage_billing"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+volumes:
+   postgres_data:
