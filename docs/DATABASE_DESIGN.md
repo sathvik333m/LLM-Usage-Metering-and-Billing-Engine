@@ -1,49 +1,53 @@
-# Database Design – Usage Metering and Billing Engine
+# Database Design
 
 ## 1. Overview
 
-This document describes the PostgreSQL database architecture for the Usage Metering and Billing Engine.
+This document describes the database structure for the Usage Metering and Billing Engine.
 
-The database supports multi-tenant SaaS applications with subscription management, API usage tracking, LLM token metering, quota enforcement, payment processing, and webhook event handling.
+The system uses PostgreSQL to store tenant information, subscription plans, usage records, payment details, webhook events, and idempotency records.
 
-### Database Technology
-- PostgreSQL
-- UUID primary keys
-- TIMESTAMPTZ for timestamps
-- BIGINT for usage quantities and monetary values
+The database design focuses on:
+
+- Multi-tenant data isolation.
+- Accurate API and LLM token usage tracking.
+- Subscription and quota management.
+- Reliable payment processing.
+- Idempotent API requests.
+- Data consistency and integrity.
 
 ## 2. Database Entities
 
-The database consists of six primary tables:
+The database consists of seven primary tables:
 
-1. `tenants` – Stores customer organizations.
-2. `plans` – Defines Free and Pro subscription plans.
-3. `subscriptions` – Tracks tenant subscriptions.
-4. `usage_events` – Records individual API and AI token usage.
-5. `payments` – Stores payment transaction records.
-6. `webhook_events` – Tracks incoming payment provider webhook events.
+1. `tenants` – Stores registered tenants.
+2. `plans` – Stores available subscription plans.
+3. `subscriptions` – Stores tenant subscription information.
+4. `usage_events` – Stores API and LLM usage records.
+5. `payments` – Stores payment transactions.
+6. `webhook_events` – Stores received payment webhook events.
+7. `idempotency_records` – Stores idempotency keys and previously generated API responses.
 
 ## 3. Table Definitions
 
 ### 3.1 tenants
 
-Represents organizations using the billing platform.
+Stores information about registered tenants.
 
-| Column | Type | Constraints |
+| Column | Data Type | Constraints |
 |---|---|---|
-| id | UUID | PRIMARY KEY |
+| id | UUID | Primary Key |
 | name | VARCHAR(150) | NOT NULL |
 | created_at | TIMESTAMPTZ | DEFAULT NOW() |
 
 ### 3.2 plans
 
-Defines subscription tiers and usage limits.
+Stores subscription plan details and usage limits.
 
-| Column | Type | Constraints |
+| Column | Data Type | Constraints |
 |---|---|---|
-| id | UUID | PRIMARY KEY |
-| code | VARCHAR(30) | UNIQUE, NOT NULL |
-| name | VARCHAR(50) | NOT NULL |
+| id | UUID | Primary Key |
+| code | VARCHAR(50) | UNIQUE, NOT NULL |
+| name | VARCHAR(100) | NOT NULL |
 | api_call_limit | BIGINT | NOT NULL |
 | ai_token_limit | BIGINT | NOT NULL |
 | price_paise | BIGINT | NOT NULL |
@@ -52,43 +56,50 @@ Defines subscription tiers and usage limits.
 
 Initial plans:
 
-- Free: 1,000 API calls and 100,000 AI tokens.
-- Pro: 50,000 API calls and 5,000,000 AI tokens.
+| Plan | API Call Limit | AI Token Limit | Monthly Price |
+|---|---:|---:|---:|
+| Free | 1,000 | 100,000 | ₹0 |
+| Pro | 50,000 | 5,000,000 | ₹499 |
 
-The proposed Pro subscription price is ₹499 per month.
+The Pro plan limits and price are initial project configuration values and can be adjusted later.
 
 ### 3.3 subscriptions
 
-Connects organizations with subscription plans.
+Stores subscription information for each tenant.
 
-| Column | Type | Constraints |
+| Column | Data Type | Constraints |
 |---|---|---|
-| id | UUID | PRIMARY KEY |
-| tenant_id | UUID | FOREIGN KEY |
-| plan_id | UUID | FOREIGN KEY |
-| provider | VARCHAR(20) | NOT NULL |
+| id | UUID | Primary Key |
+| tenant_id | UUID | Foreign Key → tenants.id |
+| plan_id | UUID | Foreign Key → plans.id |
+| provider | VARCHAR(30) | NOT NULL |
 | razorpay_customer_id | VARCHAR(100) | NULL |
-| razorpay_subscription_id | VARCHAR(100) | UNIQUE |
+| razorpay_subscription_id | VARCHAR(100) | NULL |
 | status | VARCHAR(30) | NOT NULL |
 | current_period_start | TIMESTAMPTZ | NOT NULL |
 | current_period_end | TIMESTAMPTZ | NOT NULL |
 | created_at | TIMESTAMPTZ | DEFAULT NOW() |
 | updated_at | TIMESTAMPTZ | DEFAULT NOW() |
 
-Free subscriptions use the internal provider. Paid subscriptions use Razorpay.
+The `provider` field identifies the subscription provider.
+
+- Free subscriptions use an internal provider.
+- Paid subscriptions use Razorpay.
+
+The subscription status represents the current state of the subscription, such as `ACTIVE`, `PENDING`, or `CANCELLED`.
 
 ### 3.4 usage_events
 
-Stores individual billable usage records.
+Stores API usage and LLM token consumption.
 
-| Column | Type | Constraints |
+| Column | Data Type | Constraints |
 |---|---|---|
-| id | UUID | PRIMARY KEY |
-| tenant_id | UUID | FOREIGN KEY |
-| subscription_id | UUID | FOREIGN KEY |
-| usage_type | VARCHAR(20) | NOT NULL |
+| id | UUID | Primary Key |
+| tenant_id | UUID | Foreign Key → tenants.id |
+| subscription_id | UUID | Foreign Key → subscriptions.id |
+| usage_type | VARCHAR(30) | NOT NULL |
 | quantity | BIGINT | NOT NULL |
-| idempotency_key | VARCHAR(255) | NOT NULL |
+| idempotency_key | VARCHAR(255) | NULL |
 | model_name | VARCHAR(100) | NULL |
 | input_tokens | BIGINT | DEFAULT 0 |
 | cached_input_tokens | BIGINT | DEFAULT 0 |
@@ -98,111 +109,171 @@ Stores individual billable usage records.
 
 Supported usage types:
 
-- API_CALL
-- AI_TOKEN
+- `API_CALL`
+- `AI_TOKEN`
 
-Idempotency keys prevent duplicate usage records when clients retry requests.
+For API calls, `quantity` represents the number of calls consumed.
+
+For AI usage, token-related columns record the token breakdown. This supports cost calculation based on input, cached input, output, and reasoning tokens.
+
+The `idempotency_key` field can associate a usage event with the request that generated it.
 
 ### 3.5 payments
 
-Stores payment transaction history.
+Stores payment transaction information.
 
-| Column | Type | Constraints |
+| Column | Data Type | Constraints |
 |---|---|---|
-| id | UUID | PRIMARY KEY |
-| tenant_id | UUID | FOREIGN KEY |
-| subscription_id | UUID | FOREIGN KEY |
+| id | UUID | Primary Key |
+| tenant_id | UUID | Foreign Key → tenants.id |
+| subscription_id | UUID | Foreign Key → subscriptions.id |
 | razorpay_payment_id | VARCHAR(100) | UNIQUE |
 | amount_paise | BIGINT | NOT NULL |
-| currency | VARCHAR(3) | DEFAULT 'INR' |
+| currency | VARCHAR(10) | DEFAULT 'INR' |
 | status | VARCHAR(30) | NOT NULL |
 | created_at | TIMESTAMPTZ | DEFAULT NOW() |
 
+All payment amounts are stored as integer paise to avoid floating-point precision errors.
+
 ### 3.6 webhook_events
 
-Stores incoming payment provider events.
+Stores payment webhook events received from Razorpay.
 
-| Column | Type | Constraints |
+| Column | Data Type | Constraints |
 |---|---|---|
-| id | UUID | PRIMARY KEY |
-| provider | VARCHAR(20) | NOT NULL |
+| id | UUID | Primary Key |
+| provider | VARCHAR(30) | NOT NULL |
 | provider_event_id | VARCHAR(150) | NOT NULL |
 | event_type | VARCHAR(100) | NOT NULL |
-| status | VARCHAR(20) | NOT NULL |
+| status | VARCHAR(30) | NOT NULL |
 | received_at | TIMESTAMPTZ | DEFAULT NOW() |
 | processed_at | TIMESTAMPTZ | NULL |
 
-A unique constraint on `(provider, provider_event_id)` prevents duplicate webhook processing.
+The `provider_event_id` identifies each webhook event and prevents duplicate processing.
+
+### 3.7 idempotency_records
+
+Stores idempotency keys and the results of previously processed API requests.
+
+| Column | Data Type | Constraints |
+|---|---|---|
+| id | UUID | Primary Key |
+| tenant_id | UUID | Foreign Key → tenants.id |
+| idempotency_key | VARCHAR(255) | NOT NULL |
+| request_hash | VARCHAR(64) | NOT NULL |
+| status | VARCHAR(20) | NOT NULL |
+| response_status | INTEGER | NULL |
+| response_body | JSONB | NULL |
+| created_at | TIMESTAMPTZ | DEFAULT NOW() |
+| updated_at | TIMESTAMPTZ | DEFAULT NOW() |
+
+The combination of `tenant_id` and `idempotency_key` must be unique.
+
+This table ensures that:
+
+- Repeated requests with the same key and same request body return the previously stored response.
+- Reusing the same key with a different request body returns a conflict response (`409`).
+- A request is not executed multiple times because of retries.
+- The original response can be returned without repeating the operation.
+
+The `request_hash` stores a hash of the request payload to detect changes in the request body.
+
+The `status` field tracks the processing state, such as `PROCESSING` or `COMPLETED`.
 
 ## 4. Database Relationships
 
-- One tenant can have multiple subscription records over time.
-- Each subscription belongs to one plan.
-- One tenant can generate multiple usage events.
-- Each usage event belongs to a subscription.
-- One subscription can have multiple payment records.
-- One tenant can have multiple payment records.
-- Webhook events are independently tracked by provider.
+The main relationships are:
+
+- One tenant can have multiple subscriptions.
+- One tenant can have multiple usage events.
+- One tenant can have multiple payments.
+- One tenant can have multiple idempotency records.
+- One plan can be associated with multiple subscriptions.
+- One subscription can have multiple usage events.
+- One subscription can have multiple payments.
+- Each idempotency record belongs to one tenant.
 
 ## 5. Important Constraints
 
-- UUID primary keys for all entities.
-- Foreign keys maintain referential integrity.
-- Unique `(tenant_id, idempotency_key)` on usage events.
-- Unique `(provider, provider_event_id)` on webhook events.
-- Unique Razorpay payment identifiers.
+The following database constraints help maintain data integrity:
+
+- Unique constraint on `plans.code`.
+- Unique constraint on `(tenant_id, idempotency_key)` in `usage_events`, where an idempotency key is present.
+- Unique constraint on `(tenant_id, idempotency_key)` in `idempotency_records`.
+- Unique constraint on `webhook_events.provider_event_id` for each provider.
+- Unique constraint on `payments.razorpay_payment_id`.
 - Positive usage quantities.
 - Non-negative payment amounts.
 - Valid subscription billing periods.
+- Non-negative token counts.
+
+The unique constraint on idempotency records prevents multiple records from being created for the same tenant and idempotency key, including during concurrent requests.
 
 ## 6. Indexing Strategy
 
-Recommended indexes:
+Indexes will be created on frequently queried columns to improve database performance.
 
-- `usage_events(tenant_id, created_at)`
-- `usage_events(subscription_id, created_at)`
-- `subscriptions(tenant_id, status)`
-- `payments(tenant_id, created_at)`
-- `webhook_events(provider, provider_event_id)`
+Planned indexes:
 
-Unique constraints automatically create supporting indexes where appropriate.
+- `usage_events(tenant_id, created_at)` – Retrieve tenant usage within a billing period.
+- `usage_events(subscription_id)` – Retrieve usage for a subscription.
+- `subscriptions(tenant_id)` – Retrieve tenant subscriptions.
+- `subscriptions(status)` – Filter subscriptions by status.
+- `payments(tenant_id, created_at)` – Retrieve tenant payment history.
+- `webhook_events(provider, provider_event_id)` – Identify previously received webhook events.
+- `idempotency_records(tenant_id, idempotency_key)` – Retrieve idempotency records.
+
+The unique constraints on the idempotency key combinations already create supporting indexes, so separate duplicate indexes are not required.
 
 ## 7. Financial Precision
 
-All monetary values are stored as integer paise.
+All monetary values are stored as integer paise instead of floating-point numbers.
 
-Example:
+For example:
 
-- ₹499 = 49,900 paise.
-- ₹99.50 = 9,950 paise.
+- ₹499.00 is stored as `49900`.
+- ₹99.50 is stored as `9950`.
 
-This avoids floating-point precision errors.
+This avoids floating-point rounding errors during cost calculation and payment processing.
 
 ## 8. Data Integrity and Reliability
 
-The billing engine will use PostgreSQL transactions to ensure atomic usage recording and quota enforcement.
+The database design supports reliable usage tracking and billing through:
 
-Idempotency constraints will prevent duplicate usage records, while webhook event identifiers will prevent duplicate payment event processing.
+- Foreign key constraints between related tables.
+- Unique constraints to prevent duplicate records.
+- Transactions for operations that update multiple related records.
+- Idempotency records to handle repeated API requests safely.
+- Webhook event records to prevent duplicate payment event processing.
+- Indexes for efficient tenant usage queries.
+
+Usage recording and quota enforcement should use database transactions to avoid inconsistent usage data during concurrent requests.
 
 ## 9. Payment Integration
 
-Razorpay Test Mode will be used for payment integration.
+Razorpay Test Mode will be used for subscription payments.
 
-The payment integration will support:
-- Subscription creation.
-- Payment verification.
-- Webhook signature verification.
-- Duplicate webhook prevention.
-- Payment status synchronization.
+The payment flow will:
 
-No real customer payments will be processed during development.
+1. Allow a tenant to initiate a Pro subscription checkout.
+2. Create the required Razorpay subscription or checkout transaction.
+3. Receive payment updates through Razorpay webhooks.
+4. Verify webhook signatures before processing events.
+5. Store webhook event information to prevent duplicate processing.
+6. Update the tenant subscription after successful payment confirmation.
+
+Only verified webhook events will be allowed to update subscription or payment information.
 
 ## 10. Future Improvements
 
-Potential extensions include:
-- Usage aggregation tables.
-- Model-specific LLM pricing.
-- API key management.
-- Billing history exports.
-- Multiple payment providers.
-S
+Potential improvements after completing the core requirements include:
+
+- Usage aggregation for faster reporting.
+- Automated billing summaries.
+- Usage alerts when quotas approach their limits.
+- Overage billing.
+- Payment reconciliation.
+- Subscription proration.
+- Detailed tenant usage analytics.
+
+These improvements are outside the initial core implementation scope.
