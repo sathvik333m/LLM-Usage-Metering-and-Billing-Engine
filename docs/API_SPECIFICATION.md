@@ -22,8 +22,8 @@ Executes a simulated billable operation and records API call and AI token usage.
 
 Headers:
 
-- `X-Tenant-ID`: Tenant identifier.
-- `Idempotency-Key`: Unique request identifier.
+- `X-Tenant-ID`: Required tenant identifier.
+- `Idempotency-Key`: Required unique request identifier for the billable operation.
 
 Request body:
 
@@ -49,7 +49,13 @@ Successful response — `200 OK`:
 }
 ```
 
-Repeated requests with the same idempotency key must return the original result without creating another usage event.
+Idempotency behavior:
+
+- A new idempotency key executes the operation and stores its result.
+- Repeating the same key with the same request body returns the original response.
+- Reusing the same key with a different request body returns `409 Conflict`.
+- If the original request is still being processed, a duplicate request returns `409 Conflict` with an appropriate error code.
+- Repeated requests must never create additional usage events.
 
 ### 3.2 Get Usage Summary
 
@@ -115,7 +121,7 @@ Initiates a Razorpay Test Mode checkout for upgrading to Pro.
 
 Headers:
 
-- `X-Tenant-ID`: Tenant identifier.
+- `X-Tenant-ID`: Required tenant identifier.
 
 Request body:
 
@@ -152,19 +158,78 @@ The endpoint uses the raw request body for signature verification.
 | 401 | Unauthorized |
 | 402 | Payment or upgrade required |
 | 404 | Resource not found |
-| 409 | Idempotency key conflict |
+| 409 | Idempotency key conflict or request already processing |
 | 429 | Usage quota exceeded |
 | 500 | Internal server error |
+
+Example idempotency conflict response:
+
+```json
+{
+  "success": false,
+  "error": {
+    "code": "IDEMPOTENCY_KEY_REUSED",
+    "message": "This idempotency key was already used with a different request."
+  }
+}
+```
+
+Example request-in-progress response:
+
+```json
+{
+  "success": false,
+  "error": {
+    "code": "IDEMPOTENCY_REQUEST_IN_PROGRESS",
+    "message": "A request with this idempotency key is still being processed. Please retry."
+  }
+}
+```
 
 ## 5. Idempotency Strategy
 
 The `Idempotency-Key` header identifies a unique billable request.
 
-Rules:
+Idempotency information will be stored in the `idempotency_records` database table.
+
+The table will maintain:
+
+- Tenant identifier.
+- Idempotency key.
+- Request hash.
+- Processing status.
+- Original HTTP response status.
+- Original response body.
+- Creation and update timestamps.
+
+### Processing Rules
 
 1. A new key creates a new billable operation.
-2. A repeated key with the same request returns the original response.
-3. A repeated key with a different request body returns `409 Conflict`.
-4. Duplicate requests must never create additional usage events.
+2. The request hash is calculated from the request payload.
+3. A repeated key with the same request hash and a completed status returns the original response.
+4. A repeated key with a different request hash returns `409 Conflict`.
+5. A repeated key while the original request is processing returns `409 Conflict` with an appropriate error code.
+6. Duplicate requests must never create additional usage events.
 
-Idempotency records and usage events must be persisted safely to prevent duplicate processing, including when requests are retried after failures.
+### Data Consistency
+
+- Idempotency keys must be unique per tenant.
+- A unique database constraint will be enforced on `(tenant_id, idempotency_key)`.
+- Usage events and the completed idempotency response must be persisted safely using a database transaction.
+- Failed operations must not leave permanently stuck processing records.
+- Concurrent requests using the same key must not execute the billable operation more than once.
+
+The same request with the same idempotency key must return the original response without creating additional usage or billing records.
+
+## 6. Tenant Isolation
+
+All tenant-specific endpoints must operate only on data belonging to the tenant identified by `X-Tenant-ID`.
+
+The backend must ensure:
+
+- Tenants cannot access another tenant's usage records.
+- Tenants cannot access another tenant's subscription information.
+- Idempotency keys are scoped to individual tenants.
+- Payment and billing information remains tenant-specific.
+
+The `X-Tenant-ID` header is used only for initial development and will be replaced by authenticated tenant identification in a production environment.

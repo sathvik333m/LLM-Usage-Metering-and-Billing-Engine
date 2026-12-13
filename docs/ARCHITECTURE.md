@@ -35,19 +35,19 @@ The application follows a layered architecture to separate HTTP handling, busine
                  CLIENT APPLICATION
                          |
                          v
-                  EXPRESS API
+                    EXPRESS API
                          |
                          v
                 ROUTE / CONTROLLER
                          |
                          v
-                 SERVICE LAYER
+                  SERVICE LAYER
                          |
           +--------------+--------------+
           |              |              |
           v              v              v
-     Metering       Quota Service   Billing Service
-      Service                         |
+      Metering       Quota Service   Billing Service
+       Service                         |
           |              |            |
           +--------------+------------+
                          |
@@ -55,7 +55,7 @@ The application follows a layered architecture to separate HTTP handling, busine
                   DATA ACCESS LAYER
                          |
                          v
-                    POSTGRESQL
+                     POSTGRESQL
                          |
           +--------------+--------------+
           |              |              |
@@ -63,11 +63,11 @@ The application follows a layered architecture to separate HTTP handling, busine
           |              |              |
           +--------------+--------------+
                          |
-                    Usage Events
+          +--------------+--------------+
+          |              |              |
+      Usage Events    Payments    Webhook Events
                          |
-                      Payments
-                         |
-                  Webhook Events
+                 Idempotency Records
 ```
 
 ## 4. Core Components
@@ -96,12 +96,16 @@ Supported usage types:
 Responsibilities:
 
 - Create usage events.
-- Associate usage with the correct tenant.
+- Associate usage with the correct tenant and subscription.
 - Accept and process idempotency keys.
+- Store idempotency information in the `idempotency_records` table.
 - Prevent duplicate usage records.
+- Store the original response for completed requests.
 - Return the original result when a request is retried with the same idempotency key.
 
 A repeated request must never create a second usage event.
+
+The same idempotency key with a different request payload must return HTTP `409 Conflict`.
 
 ### 4.3 Quota Enforcement Service
 
@@ -189,14 +193,17 @@ The main database tables are:
 | `usage_events` | Stores billable API call and AI token usage. |
 | `payments` | Stores payment transaction information. |
 | `webhook_events` | Tracks received and processed payment webhooks. |
+| `idempotency_records` | Stores idempotency keys, request hashes, processing status, and original responses. |
 
 ### Relationships
 
 - One tenant can have multiple subscriptions over time.
 - Each subscription belongs to one tenant and one plan.
-- Each usage event belongs to one tenant.
+- Each usage event belongs to one tenant and its associated subscription.
 - Payment records are associated with the relevant tenant and subscription.
-- Webhook event records prevent duplicate payment-event processing.
+- Webhook event records prevent duplicate payment-event processing and may be associated with a tenant when identifiable.
+- Each idempotency record belongs to one tenant.
+- A tenant cannot reuse the same idempotency key for a different request.
 
 Every tenant's data must remain isolated from other tenants.
 
@@ -222,9 +229,19 @@ Identify Tenant
       v
 Check Idempotency Key
       |
-      +---- Duplicate Request?
+      +---- Existing Key?
       |          |
-      |          +---- Yes: Return Original Result
+      |          +---- Same Request and Completed?
+      |          |             |
+      |          |             +---- Return Original Response
+      |          |
+      |          +---- Different Request?
+      |          |             |
+      |          |             +---- Return 409 Conflict
+      |          |
+      |          +---- Request Processing?
+      |                        |
+      |                        +---- Prevent Duplicate Execution
       |
       v
 Check Subscription Quota
@@ -243,13 +260,18 @@ Simulate AI Token Usage
 Record Usage Event
       |
       v
-Calculate Usage Cost
+Store Original Response
+      |
+      v
+Complete Idempotency Record
       |
       v
 Return Response
 ```
 
-The same request with the same idempotency key must create exactly one usage event.
+The same request with the same idempotency key must create exactly one usage event and return the original response on subsequent retries.
+
+Usage recording and completion of the idempotency record must be handled safely using database transactions.
 
 ### 6.2 Usage Summary
 
@@ -344,14 +366,16 @@ The application will be tested for the important billing scenarios.
 
 1. A billable request creates exactly one usage event.
 2. Repeating the same request with the same idempotency key does not create another event.
-3. Requests within quota are accepted.
-4. Requests exceeding quota receive the correct HTTP status.
-5. Monthly usage totals match recorded events.
-6. Cached input and reasoning token pricing rules produce correct totals.
-7. Valid Razorpay webhooks update subscription information.
-8. Invalid webhook signatures are rejected.
-9. Replayed webhook events are processed only once.
-10. Tenant data is isolated.
+3. Repeating a request with the same key and same payload returns the original response.
+4. Reusing an idempotency key with a different payload returns HTTP `409`.
+5. Requests within quota are accepted.
+6. Requests exceeding quota receive the correct HTTP status.
+7. Monthly usage totals match recorded events.
+8. Cached input and reasoning token pricing rules produce correct totals.
+9. Valid Razorpay webhooks update subscription information.
+10. Invalid webhook signatures are rejected.
+11. Replayed webhook events are processed only once.
+12. Tenant data is isolated.
 
 ## 10. Security
 
