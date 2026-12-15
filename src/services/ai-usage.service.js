@@ -28,9 +28,11 @@ const recordAiUsage = async (tenantId, subscriptionId, usage) => {
       input_tokens,
       cached_input_tokens,
       output_tokens,
-      reasoning_tokens
+      reasoning_tokens,
+      cost_micro_paise,
+      currency
     )
-    VALUES ($1, $2, 'AI_TOKEN', $3, $4, $5, $6, $7, $8)
+    VALUES ($1, $2, 'AI_TOKEN', $3, $4, $5, $6, $7, $8, $9, $10)
     RETURNING *`,
     [
       tenantId,
@@ -41,6 +43,8 @@ const recordAiUsage = async (tenantId, subscriptionId, usage) => {
       cachedInputTokens,
       outputTokens,
       reasoningTokens,
+      cost.costMicroPaise,
+      cost.currency,
     ]
   );
 
