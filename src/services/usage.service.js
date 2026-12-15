@@ -1,14 +1,85 @@
 
 const pool = require("../config/database");
+const crypto = require("crypto");
 
-const recordApiUsage = async (tenantId, subscriptionId) => {
+const recordApiUsage = async (
+  tenantId,
+  subscriptionId,
+  idempotencyKey
+) => {
+  if (
+    typeof idempotencyKey !== "string" ||
+    idempotencyKey.trim().length === 0 ||
+    idempotencyKey.length > 255
+  ) {
+    const error = new Error("A valid idempotency key is required.");
+    error.code = "INVALID_IDEMPOTENCY_KEY";
+    throw error;
+  }
+
+  const normalizedKey = idempotencyKey.trim();
+
+  // Generate a deterministic hash for this API usage request.
+  const requestHash = crypto
+    .createHash("sha256")
+    .update(
+      JSON.stringify({
+        tenantId,
+        subscriptionId,
+        usageType: "API_CALL",
+        quantity: 1,
+      })
+    )
+    .digest("hex");
+
   const client = await pool.connect();
 
   try {
     await client.query("BEGIN");
 
-    // Lock the subscription row to serialize quota checks
-    // for concurrent requests using this subscription.
+    // 1. Register the idempotency key.
+    // Concurrent requests with the same key are serialized
+    // by the unique constraint.
+    await client.query(
+      `INSERT INTO idempotency_records (
+         tenant_id,
+         idempotency_key,
+         request_hash,
+         status
+       )
+       VALUES ($1, $2, $3, 'PROCESSING')
+       ON CONFLICT (tenant_id, idempotency_key) DO NOTHING`,
+      [tenantId, normalizedKey, requestHash]
+    );
+
+    // 2. Lock and retrieve the idempotency record.
+    const idempotencyResult = await client.query(
+      `SELECT *
+       FROM idempotency_records
+       WHERE tenant_id = $1
+         AND idempotency_key = $2
+       FOR UPDATE`,
+      [tenantId, normalizedKey]
+    );
+
+    const idempotencyRecord = idempotencyResult.rows[0];
+
+    // 3. Reject reuse of the same key with different request data.
+    if (idempotencyRecord.request_hash !== requestHash) {
+      const error = new Error(
+        "Idempotency key was already used with a different request."
+      );
+      error.code = "IDEMPOTENCY_KEY_CONFLICT";
+      throw error;
+    }
+
+    // 4. Return the original response for completed requests.
+    if (idempotencyRecord.status === "COMPLETED") {
+      await client.query("COMMIT");
+      return idempotencyRecord.response_body;
+    }
+
+    // 5. Lock the subscription to serialize quota checks.
     const subscriptionResult = await client.query(
       `SELECT
          s.id,
@@ -39,7 +110,7 @@ const recordApiUsage = async (tenantId, subscriptionId) => {
       throw error;
     }
 
-    // Ensure the subscription is within its billing period.
+    // 6. Validate the billing period.
     const periodResult = await client.query(
       `SELECT
          NOW() >= $1::timestamptz
@@ -51,12 +122,14 @@ const recordApiUsage = async (tenantId, subscriptionId) => {
     );
 
     if (!periodResult.rows[0].period_active) {
-      const error = new Error("Subscription billing period is inactive.");
+      const error = new Error(
+        "Subscription billing period is inactive."
+      );
       error.code = "BILLING_PERIOD_INACTIVE";
       throw error;
     }
 
-    // Calculate API usage within the current billing period.
+    // 7. Calculate current API usage.
     const usageResult = await client.query(
       `SELECT COALESCE(SUM(quantity), 0) AS total_usage
        FROM usage_events
@@ -73,17 +146,20 @@ const recordApiUsage = async (tenantId, subscriptionId) => {
       ]
     );
 
-    const currentUsage = BigInt(usageResult.rows[0].total_usage);
+    const currentUsage = BigInt(
+      usageResult.rows[0].total_usage
+    );
+
     const usageLimit = BigInt(subscription.api_call_limit);
 
-    // Reject requests when the quota has already been reached.
+    // 8. Enforce the API usage quota.
     if (currentUsage >= usageLimit) {
       const error = new Error("API usage quota exceeded.");
       error.code = "API_QUOTA_EXCEEDED";
       throw error;
     }
 
-    // Record the API call.
+    // 9. Record the API usage event.
     const insertResult = await client.query(
       `INSERT INTO usage_events (
          tenant_id,
@@ -96,12 +172,31 @@ const recordApiUsage = async (tenantId, subscriptionId) => {
       [tenantId, subscriptionId]
     );
 
+    const usageEvent = insertResult.rows[0];
+
+    // 10. Store the original response.
+    await client.query(
+      `UPDATE idempotency_records
+       SET status = 'COMPLETED',
+           response_status = 201,
+           response_body = $1::jsonb,
+           updated_at = NOW()
+       WHERE id = $2`,
+      [
+        JSON.stringify(usageEvent),
+        idempotencyRecord.id,
+      ]
+    );
+
+    // 11. Commit usage event and idempotency response together.
     await client.query("COMMIT");
 
-    return insertResult.rows[0];
+    return usageEvent;
+
   } catch (error) {
     await client.query("ROLLBACK");
     throw error;
+
   } finally {
     client.release();
   }
