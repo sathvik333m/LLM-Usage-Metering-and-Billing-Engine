@@ -4,12 +4,12 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-  "start": "node src/server.js",
-  "dev": "nodemon src/server.js",
-  "test": "jest",
-  "migrate": "node src/database/migrate.js",
-  "seed": "node src/database/seed.js"
-},
+    "start": "node src/server.js",
+    "dev": "nodemon src/server.js",
+    "test": "jest",
+    "migrate": "node src/database/migrate.js",
+    "seed": "node src/database/seed.js"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/sathvik333m/LLM-Usage-Metering-and-Billing-Engine.git"
@@ -27,7 +27,8 @@
     "dotenv": "^18.0.10",
     "express": "^5.3.0",
     "helmet": "^9.0.0",
-    "pg": "^8.23.1"
+    "pg": "^8.23.1",
+    "razorpay": "^2.9.8"
   },
   "devDependencies": {
     "jest": "^30.5.2",

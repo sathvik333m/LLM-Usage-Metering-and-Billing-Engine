@@ -14,13 +14,11 @@ const runMigrations = async () => {
   try {
     client = await pool.connect();
 
-    // Prevent multiple processes from running migrations simultaneously.
     await client.query("SELECT pg_advisory_lock(481516, 2342)");
     lockAcquired = true;
 
     console.log("Migration lock acquired.");
 
-    // Create migration tracking table.
     await client.query(`
       CREATE TABLE IF NOT EXISTS schema_migrations (
         id SERIAL PRIMARY KEY,
@@ -31,7 +29,6 @@ const runMigrations = async () => {
 
     console.log("Migration tracking table ready.");
 
-    // Read SQL files in alphabetical order.
     const files = fs
       .readdirSync(migrationsDirectory)
       .filter((file) => file.endsWith(".sql"))
@@ -55,7 +52,6 @@ const runMigrations = async () => {
 
       try {
         await client.query("BEGIN");
-
         await client.query(sql);
 
         await client.query(
@@ -68,12 +64,8 @@ const runMigrations = async () => {
 
         console.log(`Applied migration: ${file}`);
       } catch (error) {
-        try {
-          await client.query("ROLLBACK");
-        } catch (rollbackError) {
-          console.error("Rollback failed:", rollbackError.message);
-        }
-
+        await client.query("ROLLBACK");
+        console.error(`Failed migration file: ${file}`);
         throw error;
       }
     }
@@ -81,6 +73,9 @@ const runMigrations = async () => {
     console.log("All migrations completed successfully.");
   } catch (error) {
     console.error("Migration failed:", error.message);
+    console.error("PostgreSQL error code:", error.code);
+    console.error("Detail:", error.detail);
+    console.error("Constraint:", error.constraint);
     process.exitCode = 1;
   } finally {
     if (client) {
