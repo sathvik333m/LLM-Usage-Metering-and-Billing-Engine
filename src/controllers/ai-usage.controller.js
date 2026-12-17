@@ -1,12 +1,23 @@
 
 const { recordAiUsage } = require("../services/ai-usage.service");
+const { resolveAuthorizedTenantId } = require("../middleware/auth.middleware");
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const recordAiUsageController = async (req, res) => {
-  const { tenantId, subscriptionId, usage } = req.body || {};
+  const { tenantId: bodyTenantId, subscriptionId, usage } = req.body || {};
   const idempotencyKey = req.headers["idempotency-key"];
+
+  let tenantId;
+  try {
+    tenantId = resolveAuthorizedTenantId(req, bodyTenantId);
+  } catch (error) {
+    return res.status(403).json({
+      success: false,
+      message: error.message,
+    });
+  }
 
   if (
     typeof tenantId !== "string" ||

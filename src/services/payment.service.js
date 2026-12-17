@@ -262,6 +262,68 @@ const createPaymentOrder = async (tenantId, planCode) => {
   }
 };
 
+const listTenantPayments = async (tenantId, { page = 1, limit = 20 } = {}) => {
+  const safePage = Math.max(1, Number.parseInt(page, 10) || 1);
+  const safeLimit = Math.min(100, Math.max(1, Number.parseInt(limit, 10) || 20));
+  const offset = (safePage - 1) * safeLimit;
+
+  const [countResult, rowsResult] = await Promise.all([
+    pool.query(
+      `SELECT COUNT(*)::int AS total
+       FROM payments
+       WHERE tenant_id = $1`,
+      [tenantId]
+    ),
+    pool.query(
+      `SELECT
+         p.id,
+         p.tenant_id,
+         p.subscription_id,
+         p.razorpay_order_id,
+         p.razorpay_payment_id,
+         p.receipt,
+         p.amount_paise,
+         p.currency,
+         p.status,
+         p.created_at,
+         pl.code AS plan_code,
+         pl.name AS plan_name
+       FROM payments p
+       JOIN subscriptions s ON s.id = p.subscription_id
+       JOIN plans pl ON pl.id = s.plan_id
+       WHERE p.tenant_id = $1
+       ORDER BY p.created_at DESC
+       LIMIT $2 OFFSET $3`,
+      [tenantId, safeLimit, offset]
+    ),
+  ]);
+
+  const total = countResult.rows[0].total;
+
+  return {
+    items: rowsResult.rows.map((row) => ({
+      id: row.id,
+      subscriptionId: row.subscription_id,
+      razorpayOrderId: row.razorpay_order_id,
+      razorpayPaymentId: row.razorpay_payment_id,
+      receipt: row.receipt,
+      amountPaise: Number(row.amount_paise),
+      currency: row.currency,
+      status: row.status,
+      planCode: row.plan_code,
+      planName: row.plan_name,
+      createdAt: row.created_at,
+    })),
+    pagination: {
+      page: safePage,
+      limit: safeLimit,
+      total,
+      totalPages: Math.max(1, Math.ceil(total / safeLimit)),
+    },
+  };
+};
+
 module.exports = {
   createPaymentOrder,
+  listTenantPayments,
 };

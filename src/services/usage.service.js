@@ -5,7 +5,8 @@ const crypto = require("crypto");
 const recordApiUsage = async (
   tenantId,
   subscriptionId,
-  idempotencyKey
+  idempotencyKey,
+  modelName = null
 ) => {
   if (
     typeof idempotencyKey !== "string" ||
@@ -17,19 +18,32 @@ const recordApiUsage = async (
     throw error;
   }
 
+  let normalizedModelName = null;
+  if (modelName !== undefined && modelName !== null && String(modelName).trim() !== "") {
+    if (typeof modelName !== "string" || modelName.trim().length > 100) {
+      const error = new Error("Model name must be a string of at most 100 characters.");
+      error.code = "INVALID_MODEL_NAME";
+      throw error;
+    }
+    normalizedModelName = modelName.trim();
+  }
+
   const normalizedKey = idempotencyKey.trim();
+
+  const hashPayload = {
+    tenantId,
+    subscriptionId,
+    usageType: "API_CALL",
+    quantity: 1,
+  };
+  if (normalizedModelName !== null) {
+    hashPayload.modelName = normalizedModelName;
+  }
 
   // Generate a deterministic hash for this API usage request.
   const requestHash = crypto
     .createHash("sha256")
-    .update(
-      JSON.stringify({
-        tenantId,
-        subscriptionId,
-        usageType: "API_CALL",
-        quantity: 1,
-      })
-    )
+    .update(JSON.stringify(hashPayload))
     .digest("hex");
 
   const client = await pool.connect();
@@ -165,11 +179,12 @@ const recordApiUsage = async (
          tenant_id,
          subscription_id,
          usage_type,
-         quantity
+         quantity,
+         model_name
        )
-       VALUES ($1, $2, 'API_CALL', 1)
+       VALUES ($1, $2, 'API_CALL', 1, $3)
        RETURNING *`,
-      [tenantId, subscriptionId]
+      [tenantId, subscriptionId, normalizedModelName]
     );
 
     const usageEvent = insertResult.rows[0];

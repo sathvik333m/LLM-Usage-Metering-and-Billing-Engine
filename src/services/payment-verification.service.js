@@ -6,7 +6,8 @@ const { verifyPaymentSignature } = require("../utils/payment.validation");
 const verifyAndActivatePayment = async (
   orderId,
   paymentId,
-  signature
+  signature,
+  authorizedTenantId = null
 ) => {
   if (
     typeof orderId !== "string" ||
@@ -36,6 +37,12 @@ const verifyAndActivatePayment = async (
   }
 
   const localPayment = localPaymentResult.rows[0];
+
+  if (authorizedTenantId && localPayment.tenant_id !== authorizedTenantId) {
+    const error = new Error("Access denied: payment does not belong to this tenant.");
+    error.code = "TENANT_FORBIDDEN";
+    throw error;
+  }
 
   // Verify the checkout signature.
   const validSignature = verifyPaymentSignature(

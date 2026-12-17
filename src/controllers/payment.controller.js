@@ -1,19 +1,17 @@
 
-const { createPaymentOrder } = require("../services/payment.service");
+const {
+  createPaymentOrder,
+  listTenantPayments,
+} = require("../services/payment.service");
 const {
   verifyAndActivatePayment,
 } = require("../services/payment-verification.service");
+const { resolveAuthorizedTenantId } = require("../middleware/auth.middleware");
 
 const createOrder = async (req, res) => {
   try {
-    const { tenantId, planCode } = req.body || {};
-
-    if (typeof tenantId !== "string" || !tenantId.trim()) {
-      return res.status(400).json({
-        success: false,
-        message: "Tenant ID is required.",
-      });
-    }
+    const { tenantId: bodyTenantId, planCode } = req.body || {};
+    const tenantId = resolveAuthorizedTenantId(req, bodyTenantId);
 
     if (typeof planCode !== "string" || !planCode.trim()) {
       return res.status(400).json({
@@ -33,6 +31,7 @@ const createOrder = async (req, res) => {
     console.error("Create payment order error:", error.message);
 
     const errorResponses = {
+      TENANT_FORBIDDEN: 403,
       TENANT_NOT_FOUND: 404,
       PLAN_NOT_FOUND: 404,
       PLAN_ALREADY_ACTIVE: 409,
@@ -76,7 +75,8 @@ const verifyPayment = async (req, res) => {
     const result = await verifyAndActivatePayment(
       orderId,
       paymentId,
-      signature
+      signature,
+      req.user.tenantId
     );
 
     return res.status(200).json({
@@ -88,6 +88,7 @@ const verifyPayment = async (req, res) => {
     console.error("Payment verification error:", error.message);
 
     const errorResponses = {
+      TENANT_FORBIDDEN: 403,
       INVALID_PAYMENT_DETAILS: 400,
       INVALID_PAYMENT_SIGNATURE: 400,
       PAYMENT_NOT_FOUND: 404,
@@ -110,7 +111,28 @@ const verifyPayment = async (req, res) => {
   }
 };
 
+const listPayments = async (req, res) => {
+  try {
+    const { page, limit } = req.query;
+    const result = await listTenantPayments(req.user.tenantId, { page, limit });
+
+    return res.status(200).json({
+      success: true,
+      message: "Payment history fetched successfully.",
+      data: result,
+    });
+  } catch (error) {
+    console.error("List payments error:", error.message);
+
+    return res.status(500).json({
+      success: false,
+      message: "Unable to fetch payment history.",
+    });
+  }
+};
+
 module.exports = {
   createOrder,
   verifyPayment,
+  listPayments,
 };

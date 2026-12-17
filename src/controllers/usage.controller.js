@@ -1,12 +1,23 @@
 
 const { recordApiUsage } = require("../services/usage.service");
+const { resolveAuthorizedTenantId } = require("../middleware/auth.middleware");
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const recordApiCall = async (req, res) => {
-  const { tenantId, subscriptionId } = req.body || {};
+  const { tenantId: bodyTenantId, subscriptionId, modelName } = req.body || {};
   const idempotencyKey = req.headers["idempotency-key"];
+
+  let tenantId;
+  try {
+    tenantId = resolveAuthorizedTenantId(req, bodyTenantId);
+  } catch (error) {
+    return res.status(403).json({
+      success: false,
+      message: error.message,
+    });
+  }
 
   if (
     typeof tenantId !== "string" ||
@@ -24,7 +35,8 @@ const recordApiCall = async (req, res) => {
     const result = await recordApiUsage(
       tenantId,
       subscriptionId,
-      idempotencyKey
+      idempotencyKey,
+      modelName
     );
 
     return res.status(201).json({
@@ -39,6 +51,10 @@ const recordApiCall = async (req, res) => {
       INVALID_IDEMPOTENCY_KEY: {
         status: 400,
         message: "A valid Idempotency-Key header is required.",
+      },
+      INVALID_MODEL_NAME: {
+        status: 400,
+        message: "Model name must be a string of at most 100 characters.",
       },
       IDEMPOTENCY_KEY_CONFLICT: {
         status: 409,

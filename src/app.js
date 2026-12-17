@@ -2,18 +2,39 @@
 const express = require("express");
 const cors = require("cors");
 const helmet = require("helmet");
+const cookieParser = require("cookie-parser");
 const path = require("path");
 
+const authRoutes = require("./routes/auth.routes");
 const tenantRoutes = require("./routes/tenant.routes");
+const planRoutes = require("./routes/plan.routes");
+const subscriptionRoutes = require("./routes/subscription.routes");
 const usageRoutes = require("./routes/usage.routes");
 const aiUsageRoutes = require("./routes/ai-usage.routes");
 const paymentRoutes = require("./routes/payment.routes");
 const webhookRoutes = require("./routes/webhook.routes");
 const reportRoutes = require("./routes/report.routes");
+const { apiLimiter } = require("./middleware/rate-limit.middleware");
+const { notFoundHandler, errorHandler } = require("./middleware/error.middleware");
 
 const app = express();
 
-app.use(cors());
+const allowedOrigins = (process.env.FRONTEND_URL || "http://localhost:5173")
+  .split(",")
+  .map((origin) => origin.trim())
+  .filter(Boolean);
+
+app.use(
+  cors({
+    origin: (origin, callback) => {
+      if (!origin || allowedOrigins.includes(origin)) {
+        return callback(null, true);
+      }
+      return callback(new Error("CORS origin not allowed."));
+    },
+    credentials: true,
+  })
+);
 
 
 app.use(
@@ -52,11 +73,16 @@ app.use(
   webhookRoutes
 );
 
-app.use(express.json());
+app.use(express.json({ limit: "1mb" }));
+app.use(cookieParser());
 
 app.use(express.static(path.join(__dirname, "../public")));
 
+app.use("/api/v1", apiLimiter);
+app.use("/api/v1/auth", authRoutes);
 app.use("/api/v1/tenants", tenantRoutes);
+app.use("/api/v1/plans", planRoutes);
+app.use("/api/v1/subscriptions", subscriptionRoutes);
 app.use("/api/v1/usage", usageRoutes);
 app.use("/api/v1/ai-usage", aiUsageRoutes);
 app.use("/api/v1/payments", paymentRoutes);
@@ -68,5 +94,8 @@ app.get("/health", (req, res) => {
     message: "Usage Metering and Billing Engine API is running.",
   });
 });
+
+app.use(notFoundHandler);
+app.use(errorHandler);
 
 module.exports = app;
