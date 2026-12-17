@@ -133,15 +133,18 @@ const verifyAndActivatePayment = async (
       throw error;
     }
 
-    if (payment.payment_status !== "CREATED") {
+        const isNewPayment =
+      payment.payment_status === "CREATED" &&
+      payment.subscription_status === "PENDING";
+
+    const isLateCapture =
+      payment.payment_status === "FAILED" &&
+      payment.subscription_status === "CANCELLED" &&
+      payment.razorpay_payment_id === paymentId;
+
+    if (!isNewPayment && !isLateCapture) {
       const error = new Error("Payment is not in a verifiable state.");
       error.code = "INVALID_PAYMENT_STATE";
-      throw error;
-    }
-
-    if (payment.subscription_status !== "PENDING") {
-      const error = new Error("Subscription is not pending.");
-      error.code = "INVALID_SUBSCRIPTION_STATE";
       throw error;
     }
 

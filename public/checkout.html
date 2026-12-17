@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Pro Plan Checkout</title>
+    <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            max-width: 500px;
+            margin: 60px auto;
+            padding: 24px;
+            background: #f5f5f5;
+        }
+
+        .container {
+            background: white;
+            padding: 28px;
+            border-radius: 10px;
+        }
+
+        input,
+        button {
+            width: 100%;
+            box-sizing: border-box;
+            padding: 12px;
+            margin: 10px 0;
+        }
+
+        button {
+            background: #2563eb;
+            color: white;
+            border: none;
+            cursor: pointer;
+        }
+
+        #result {
+            white-space: pre-wrap;
+            overflow-wrap: anywhere;
+            margin-top: 20px;
+        }
+    </style>
+</head>
+
+<body>
+    <div class="container">
+        <h2>Upgrade to Pro</h2>
+        <p>Subscription amount: <strong>₹499.00</strong></p>
+
+        <label>Razorpay Key ID</label>
+        <input id="keyId" placeholder="rzp_test_..." required>
+
+        <button id="payButton">Pay ₹499</button>
+
+        <pre id="result"></pre>
+    </div>
+
+    <script>
+        const orderId = "order_UD6Lgmb3BOAoML";
+        const amount = 49900;
+        const currency = "INR";
+
+        const result = document.getElementById("result");
+
+        document.getElementById("payButton").addEventListener("click", () => {
+            const keyId = document.getElementById("keyId").value.trim();
+
+            if (!keyId) {
+                result.textContent = "Please enter your Razorpay Key ID.";
+                return;
+            }
+
+            const options = {
+                key: keyId,
+                amount,
+                currency,
+                name: "Usage Billing Engine",
+                description: "Pro Monthly Subscription",
+                order_id: orderId,
+
+                handler: function (response) {
+                    result.textContent =
+                        "Checkout payment successful!\n\n" +
+                        "Order ID: " + response.razorpay_order_id + "\n" +
+                        "Payment ID: " + response.razorpay_payment_id + "\n\n" +
+                        "Waiting for Razorpay webhook delivery...";
+                },
+
+                modal: {
+                    ondismiss: function () {
+                        result.textContent = "Checkout was closed.";
+                    }
+                },
+
+                theme: {
+                    color: "#2563eb"
+                }
+            };
+
+            const checkout = new Razorpay(options);
+
+            checkout.on("payment.failed", function (response) {
+                result.textContent = JSON.stringify(
+                    response.error,
+                    null,
+                    2
+                );
+            });
+
+            checkout.open();
+        });
+    </script>
+</body>
+
+</html>

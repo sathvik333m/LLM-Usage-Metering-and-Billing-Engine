@@ -1,27 +1,38 @@
 
+const crypto = require("crypto");
+
 const pool = require("../config/database");
 const razorpay = require("../config/razorpay");
 
 const createPaymentOrder = async (tenantId, planCode) => {
   if (typeof tenantId !== "string" || !tenantId.trim()) {
-    throw new Error("Tenant ID is required.");
+    const error = new Error("Tenant ID is required.");
+    error.code = "INVALID_TENANT_ID";
+    throw error;
   }
 
   if (typeof planCode !== "string" || !planCode.trim()) {
-    throw new Error("Plan code is required.");
+    const error = new Error("Plan code is required.");
+    error.code = "INVALID_PLAN_CODE";
+    throw error;
   }
 
   const normalizedPlanCode = planCode.trim().toUpperCase();
 
   if (normalizedPlanCode !== "PRO") {
-    throw new Error("Only the Pro plan supports online payments.");
+    const error = new Error("Only the Pro plan supports online payments.");
+    error.code = "INVALID_PLAN";
+    throw error;
   }
 
   const client = await pool.connect();
+
   let subscription;
+  let payment;
+  let externalOrderCreationStarted = false;
 
   try {
-    // Lock the tenant while checking and creating a pending subscription.
+    // Phase 1: Create subscription and local payment record.
     await client.query("BEGIN");
 
     const tenantResult = await client.query(
@@ -71,7 +82,9 @@ const createPaymentOrder = async (tenantId, planCode) => {
       activeResult.rows.length > 0 &&
       activeResult.rows[0].code === normalizedPlanCode
     ) {
-      const error = new Error("Tenant already has an active Pro subscription.");
+      const error = new Error(
+        "Tenant already has an active Pro subscription."
+      );
       error.code = "PLAN_ALREADY_ACTIVE";
       throw error;
     }
@@ -117,28 +130,13 @@ const createPaymentOrder = async (tenantId, planCode) => {
 
     subscription = subscriptionResult.rows[0];
 
-    await client.query("COMMIT");
-
-    // Create the Razorpay order outside the database transaction.
-    const order = await razorpay.orders.create({
-      amount: amountPaise,
-      currency: "INR",
-      receipt: `pay-${subscription.id.replace(/-/g, "").slice(0, 32)}`,
-      notes: {
-        tenantId,
-        subscriptionId: subscription.id,
-        planCode: plan.code,
-      },
-    });
-
-    // Save the Razorpay order in our database.
-    await client.query("BEGIN");
+    const receipt = `pay-${crypto.randomUUID()}`;
 
     const paymentResult = await client.query(
       `INSERT INTO payments (
          tenant_id,
          subscription_id,
-         razorpay_order_id,
+         receipt,
          amount_paise,
          currency,
          status
@@ -148,23 +146,74 @@ const createPaymentOrder = async (tenantId, planCode) => {
          id,
          tenant_id,
          subscription_id,
+         receipt,
+         amount_paise,
+         currency,
+         status,
+         created_at`,
+      [tenantId, subscription.id, receipt, amountPaise]
+    );
+
+    payment = paymentResult.rows[0];
+
+    await client.query("COMMIT");
+
+    // Phase 2: Create the external Razorpay order.
+    externalOrderCreationStarted = true;
+
+    const order = await razorpay.orders.create({
+      amount: amountPaise,
+      currency: "INR",
+      receipt,
+      notes: {
+        tenantId,
+        subscriptionId: subscription.id,
+        paymentId: payment.id,
+        planCode: plan.code,
+      },
+    });
+
+    // Validate the response before persisting it.
+    if (
+      !order ||
+      typeof order.id !== "string" ||
+      !order.id.trim() ||
+      Number(order.amount) !== amountPaise ||
+      order.currency !== "INR"
+    ) {
+      throw new Error("Razorpay returned an invalid order response.");
+    }
+
+    // Phase 3: Save the external order ID.
+    await client.query("BEGIN");
+
+    const updateResult = await client.query(
+      `UPDATE payments
+       SET razorpay_order_id = $1
+       WHERE id = $2
+         AND receipt = $3
+         AND razorpay_order_id IS NULL
+       RETURNING
+         id,
+         tenant_id,
+         subscription_id,
+         receipt,
          razorpay_order_id,
          amount_paise,
          currency,
          status,
          created_at`,
-      [
-        tenantId,
-        subscription.id,
-        order.id,
-        amountPaise,
-      ]
+      [order.id, payment.id, payment.receipt]
     );
+
+    if (updateResult.rows.length === 0) {
+      throw new Error("Failed to save the Razorpay order ID.");
+    }
 
     await client.query("COMMIT");
 
     return {
-      payment: paymentResult.rows[0],
+      payment: updateResult.rows[0],
       order: {
         id: order.id,
         amount: order.amount,
@@ -176,11 +225,15 @@ const createPaymentOrder = async (tenantId, planCode) => {
     try {
       await client.query("ROLLBACK");
     } catch (rollbackError) {
-      console.error("Payment transaction rollback failed:", rollbackError.message);
+      console.error(
+        "Payment transaction rollback failed:",
+        rollbackError.message
+      );
     }
 
-    // Do not leave an orphaned pending subscription if order creation fails.
-    if (subscription) {
+    // Only clean up when external order creation has not started.
+    // Once the Razorpay request starts, its outcome may be uncertain.
+    if (subscription && !externalOrderCreationStarted) {
       try {
         await pool.query(
           `UPDATE subscriptions

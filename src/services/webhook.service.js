@@ -19,37 +19,104 @@ const processRazorpayWebhook = async (eventId, eventPayload) => {
   const paymentEntity = eventPayload.payload?.payment?.entity;
 
   const client = await pool.connect();
+  let webhookDatabaseId;
 
   try {
+    // Phase 1: Claim the event and establish its processing lease.
     await client.query("BEGIN");
 
-    // Save the event. The unique constraint prevents duplicate processing.
     const eventResult = await client.query(
       `INSERT INTO webhook_events (
          provider,
          provider_event_id,
          event_type,
          status,
-         payload
+         payload,
+         processing_started_at
        )
-       VALUES ('RAZORPAY', $1, $2, 'RECEIVED', $3::jsonb)
+       VALUES ('RAZORPAY', $1, $2, 'PROCESSING', $3::jsonb, NOW())
        ON CONFLICT (provider, provider_event_id)
        DO NOTHING
        RETURNING id`,
       [eventId, eventType, JSON.stringify(eventPayload)]
     );
 
-    if (eventResult.rows.length === 0) {
-      await client.query("COMMIT");
+    if (eventResult.rows.length > 0) {
+      webhookDatabaseId = eventResult.rows[0].id;
+    } else {
+      const existingResult = await client.query(
+        `SELECT
+           id,
+           status,
+           (
+             processing_started_at IS NOT NULL
+             AND processing_started_at > NOW() - INTERVAL '5 minutes'
+           ) AS lease_active
+         FROM webhook_events
+         WHERE provider = 'RAZORPAY'
+           AND provider_event_id = $1
+         FOR UPDATE`,
+        [eventId]
+      );
 
-      return {
-        duplicate: true,
-        eventId,
-        message: "Webhook event was already processed or received.",
-      };
+      if (existingResult.rows.length === 0) {
+        throw new Error("Webhook event could not be retrieved.");
+      }
+
+      const existingEvent = existingResult.rows[0];
+      webhookDatabaseId = existingEvent.id;
+
+      if (existingEvent.status === "PROCESSED") {
+        await client.query("COMMIT");
+
+        return {
+          duplicate: true,
+          eventId,
+          message: "Webhook event was already processed.",
+        };
+      }
+
+      if (
+        existingEvent.status === "PROCESSING" &&
+        existingEvent.lease_active
+      ) {
+        await client.query("COMMIT");
+
+        return {
+          duplicate: true,
+          eventId,
+          message: "Webhook event is already being processed.",
+        };
+      }
+
+      if (
+        existingEvent.status !== "FAILED" &&
+        existingEvent.status !== "RECEIVED" &&
+        existingEvent.status !== "PROCESSING"
+      ) {
+        const error = new Error("Invalid webhook event state.");
+        error.code = "INVALID_WEBHOOK_STATE";
+        throw error;
+      }
+
+      // Retry failed events or reclaim expired processing leases.
+      await client.query(
+        `UPDATE webhook_events
+         SET status = 'PROCESSING',
+             failure_reason = NULL,
+             processed_at = NULL,
+             processing_started_at = NOW()
+         WHERE id = $1`,
+        [webhookDatabaseId]
+      );
     }
 
-    // Ignore unsupported events while recording them as processed.
+    await client.query("COMMIT");
+
+    // Phase 2: Process the event in its own transaction.
+    await client.query("BEGIN");
+
+    // Record unsupported events without attempting payment processing.
     if (
       eventType !== "payment.captured" &&
       eventType !== "payment.failed"
@@ -57,9 +124,11 @@ const processRazorpayWebhook = async (eventId, eventPayload) => {
       await client.query(
         `UPDATE webhook_events
          SET status = 'PROCESSED',
-             processed_at = NOW()
+             processed_at = NOW(),
+             failure_reason = NULL,
+             processing_started_at = NULL
          WHERE id = $1`,
-        [eventResult.rows[0].id]
+        [webhookDatabaseId]
       );
 
       await client.query("COMMIT");
@@ -75,14 +144,15 @@ const processRazorpayWebhook = async (eventId, eventPayload) => {
     if (
       !paymentEntity ||
       typeof paymentEntity.id !== "string" ||
-      typeof paymentEntity.order_id !== "string"
+      !paymentEntity.id.trim() ||
+      typeof paymentEntity.order_id !== "string" ||
+      !paymentEntity.order_id.trim()
     ) {
       const error = new Error("Webhook payment details are missing.");
       error.code = "INVALID_WEBHOOK_PAYMENT";
       throw error;
     }
 
-    // Find the tenant associated with this order.
     const tenantLookup = await client.query(
       `SELECT tenant_id
        FROM payments
@@ -107,7 +177,6 @@ const processRazorpayWebhook = async (eventId, eventPayload) => {
       [tenantId]
     );
 
-    // Lock the payment and its subscription.
     const paymentResult = await client.query(
       `SELECT
          p.id,
@@ -125,9 +194,17 @@ const processRazorpayWebhook = async (eventId, eventPayload) => {
       [paymentEntity.order_id]
     );
 
+    if (paymentResult.rows.length === 0) {
+      const error = new Error("Payment record was not found.");
+      error.code = "PAYMENT_NOT_FOUND";
+      throw error;
+    }
+
     const payment = paymentResult.rows[0];
 
     if (
+      !Number.isSafeInteger(Number(payment.amount_paise)) ||
+      !Number.isSafeInteger(Number(paymentEntity.amount)) ||
       Number(paymentEntity.amount) !== Number(payment.amount_paise) ||
       paymentEntity.currency !== payment.currency
     ) {
@@ -139,21 +216,29 @@ const processRazorpayWebhook = async (eventId, eventPayload) => {
     if (eventType === "payment.captured") {
       if (payment.payment_status === "CAPTURED") {
         if (payment.razorpay_payment_id !== paymentEntity.id) {
-          const error = new Error("Payment ID does not match captured payment.");
+          const error = new Error(
+            "Payment ID does not match captured payment."
+          );
           error.code = "PAYMENT_ID_MISMATCH";
           throw error;
         }
       } else {
-        if (
-          payment.payment_status !== "CREATED" ||
-          payment.subscription_status !== "PENDING"
-        ) {
+        const isNewPayment =
+          payment.payment_status === "CREATED" &&
+          payment.subscription_status === "PENDING";
+
+        const isLateCapture =
+          payment.payment_status === "FAILED" &&
+          payment.subscription_status === "CANCELLED" &&
+          payment.razorpay_payment_id === paymentEntity.id;
+
+        if (!isNewPayment && !isLateCapture) {
           const error = new Error("Payment is not in a capturable state.");
           error.code = "INVALID_PAYMENT_STATE";
           throw error;
         }
 
-        // Retire the previous active subscription.
+        // Cancel the tenant's current active subscription.
         await client.query(
           `UPDATE subscriptions
            SET status = 'CANCELLED',
@@ -168,7 +253,8 @@ const processRazorpayWebhook = async (eventId, eventPayload) => {
           `UPDATE subscriptions
            SET status = 'ACTIVE',
                updated_at = NOW()
-           WHERE id = $1`,
+           WHERE id = $1
+             AND status IN ('PENDING', 'CANCELLED')`,
           [payment.subscription_id]
         );
 
@@ -183,7 +269,7 @@ const processRazorpayWebhook = async (eventId, eventPayload) => {
     }
 
     if (eventType === "payment.failed") {
-      // Never downgrade a payment that has already been captured.
+      // Never downgrade an already captured payment.
       if (payment.payment_status === "CREATED") {
         if (payment.subscription_status !== "PENDING") {
           const error = new Error("Subscription is not pending.");
@@ -210,13 +296,14 @@ const processRazorpayWebhook = async (eventId, eventPayload) => {
       }
     }
 
-    // Mark the event as successfully processed.
     await client.query(
       `UPDATE webhook_events
        SET status = 'PROCESSED',
-           processed_at = NOW()
+           processed_at = NOW(),
+           failure_reason = NULL,
+           processing_started_at = NULL
        WHERE id = $1`,
-      [eventResult.rows[0].id]
+      [webhookDatabaseId]
     );
 
     await client.query("COMMIT");
@@ -235,6 +322,31 @@ const processRazorpayWebhook = async (eventId, eventPayload) => {
         "Webhook transaction rollback failed:",
         rollbackError.message
       );
+    }
+
+    // Preserve the failure outside the rolled-back transaction.
+    if (webhookDatabaseId) {
+      try {
+        await pool.query(
+          `UPDATE webhook_events
+           SET status = 'FAILED',
+               failure_reason = $1,
+               processed_at = NULL,
+               processing_started_at = NULL
+           WHERE id = $2`,
+          [
+            typeof error.message === "string"
+              ? error.message.slice(0, 5000)
+              : "Unknown webhook processing error.",
+            webhookDatabaseId,
+          ]
+        );
+      } catch (trackingError) {
+        console.error(
+          "Failed to record webhook failure:",
+          trackingError.message
+        );
+      }
     }
 
     throw error;
