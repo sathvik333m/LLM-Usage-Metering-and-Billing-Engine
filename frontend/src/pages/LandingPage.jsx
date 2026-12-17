@@ -87,34 +87,50 @@ export default function LandingPage() {
       </header>
 
       {/* Hero */}
-      <section className="mx-auto max-w-6xl px-4 sm:px-6 pt-16 pb-14">
-        <div className="max-w-3xl">
-          <div className="inline-flex items-center gap-2 rounded-full border border-[#E2BEBE] dark:border-[#C87575]/35 bg-[#F7EBEB] dark:bg-[#171414] px-3 py-1 text-xs font-medium text-[#8F3D3D] dark:text-[#C87575] mb-5">
-            <Zap className="h-3.5 w-3.5" />
-            <span>Multi-Tenant LLM Usage Metering &amp; Billing Engine</span>
+      <section className="mx-auto max-w-6xl px-4 sm:px-6 pt-12 pb-14 lg:pt-16 lg:pb-16">
+        <div className="grid gap-10 lg:grid-cols-12 lg:items-center">
+          <div className="lg:col-span-7">
+            <div className="inline-flex items-center gap-2 rounded-full border border-[#E2BEBE] dark:border-[#C87575]/35 bg-[#F7EBEB] dark:bg-[#171414] px-3 py-1 text-xs font-medium text-[#8F3D3D] dark:text-[#C87575] mb-5">
+              <Zap className="h-3.5 w-3.5" />
+              <span>Multi-Tenant LLM Usage Metering &amp; Billing Engine</span>
+            </div>
+            <h1 className="text-3xl sm:text-5xl font-bold tracking-tight text-[#181313] dark:text-[#F5F0F0] leading-[1.12]">
+              Meter every API call and AI token with ledger-grade precision.
+            </h1>
+            <p className="mt-5 text-base sm:text-lg text-[#6E6262] dark:text-[#A39A9A] leading-relaxed max-w-2xl">
+              Track input, cached, output, and reasoning tokens in real time. Enforce
+              subscription quotas atomically with PostgreSQL row locks, and automate
+              Pro upgrades via Razorpay.
+            </p>
+            <div className="mt-8 flex flex-wrap items-center gap-3.5">
+              <Link
+                to={isAuthenticated ? "/dashboard" : "/register"}
+                className="inline-flex items-center gap-2 rounded-xl bg-[#A84B4B] hover:bg-[#923E3E] dark:bg-[#C87575] dark:hover:bg-[#D48787] dark:text-[#090909] px-5 py-3 text-sm font-semibold text-white shadow-xs transition-colors"
+              >
+                {isAuthenticated ? "Open Workspace" : "Start Free Workspace"}
+                <ArrowRight className="h-4 w-4" />
+              </Link>
+              <a
+                href="#plans"
+                className="inline-flex items-center gap-2 rounded-xl border border-[#E8DFDD] dark:border-[#282222] bg-white dark:bg-[#171414] hover:bg-[#F3ECEA] dark:hover:bg-[#221D1D] px-5 py-3 text-sm font-semibold text-[#181313] dark:text-[#F5F0F0] transition-colors"
+              >
+                Compare Plans
+              </a>
+            </div>
           </div>
-          <h1 className="text-3xl sm:text-5xl font-bold tracking-tight text-[#181313] dark:text-[#F5F0F0] leading-[1.15]">
-            Meter every API call and AI token with ledger-grade precision.
-          </h1>
-          <p className="mt-5 text-base sm:text-lg text-[#6E6262] dark:text-[#A39A9A] leading-relaxed max-w-2xl">
-            Track input, cached, output, and reasoning tokens in real time. Enforce
-            subscription quotas atomically with PostgreSQL row locks, and automate
-            Pro upgrades via Razorpay.
-          </p>
-          <div className="mt-8 flex flex-wrap items-center gap-3.5">
-            <Link
-              to={isAuthenticated ? "/dashboard" : "/register"}
-              className="inline-flex items-center gap-2 rounded-xl bg-[#A84B4B] hover:bg-[#923E3E] dark:bg-[#C87575] dark:hover:bg-[#D48787] dark:text-[#090909] px-5 py-3 text-sm font-semibold text-white shadow-xs transition-colors"
-            >
-              {isAuthenticated ? "Open Workspace" : "Start Free Workspace"}
-              <ArrowRight className="h-4 w-4" />
-            </Link>
-            <a
-              href="#plans"
-              className="inline-flex items-center gap-2 rounded-xl border border-[#E8DFDD] dark:border-[#282222] bg-white dark:bg-[#171414] hover:bg-[#F3ECEA] dark:hover:bg-[#221D1D] px-5 py-3 text-sm font-semibold text-[#181313] dark:text-[#F5F0F0] transition-colors"
-            >
-              Compare Plans
-            </a>
+
+          <div className="lg:col-span-5">
+            <div className="relative overflow-hidden rounded-2xl border border-[#E8DFDD] dark:border-[#282222] bg-[#090909] shadow-lg">
+              <img
+                src="/images/hero-visual.jpg"
+                alt="Precision optical prism representing LLM usage metering"
+                className="w-full aspect-[4/3] object-cover"
+              />
+              <div className="flex items-center justify-between border-t border-[#282222] bg-[#171414]/95 px-4 py-2.5 text-[11px] text-[#A39A9A]">
+                <span className="font-medium text-[#F5F0F0]">Ledger-Grade Telemetry</span>
+                <span className="font-mono-num text-[#C87575]">INR • Micro-Paise</span>
+              </div>
+            </div>
           </div>
         </div>
       </section>
