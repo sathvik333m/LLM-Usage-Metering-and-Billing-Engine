@@ -61,7 +61,7 @@ export function ToastProvider({ children }) {
                   </p>
                 )}
                 {toast.message && (
-                  <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 break-words">
+                  <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 wrap-break-word">
                     {toast.message}
                   </p>
                 )}
