@@ -9,6 +9,7 @@ const usageRoutes = require("./routes/usage.routes");
 const aiUsageRoutes = require("./routes/ai-usage.routes");
 const paymentRoutes = require("./routes/payment.routes");
 const webhookRoutes = require("./routes/webhook.routes");
+const reportRoutes = require("./routes/report.routes");
 
 const app = express();
 
@@ -59,6 +60,7 @@ app.use("/api/v1/tenants", tenantRoutes);
 app.use("/api/v1/usage", usageRoutes);
 app.use("/api/v1/ai-usage", aiUsageRoutes);
 app.use("/api/v1/payments", paymentRoutes);
+app.use("/api/v1/reports", reportRoutes);
 
 app.get("/health", (req, res) => {
   return res.status(200).json({
